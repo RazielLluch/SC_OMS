@@ -870,7 +870,7 @@ export function StudentsTable({
                 })}
             </DropdownMenuContent>
           </DropdownMenu>
-          <StudentImport />
+          <StudentImport semester={selectedSemester} />
         </div>
       </div>
       <TabsContent value="outline" className="relative flex flex-col gap-4 overflow-auto px-4 lg:px-6">

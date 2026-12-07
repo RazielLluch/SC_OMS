@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { checkStudentImport, commitStudentImport, type StudentImportRow } from "@/features/students/actions";
 import { useStudentPageActivity } from "@/features/students/components/student-page-activity";
+import type { StudentsSemester } from "@/features/students/api";
 
 type ImportResultRow = {
   rowNumber: number;
@@ -143,7 +144,7 @@ function resultBadgeVariant(result: ImportResultRow) {
   return "secondary" as const;
 }
 
-export function StudentImport() {
+export function StudentImport({ semester }: { semester?: StudentsSemester }) {
   const router = useRouter();
   const { setTransactionActive } = useStudentPageActivity();
   const [rows, setRows] = React.useState<DraftImportRow[]>([]);
@@ -176,10 +177,15 @@ export function StudentImport() {
   }
 
   async function reviewRows() {
+    if (!semester) {
+      setMessage("Select a school year and term before checking the import.");
+      return;
+    }
+
     setLoading(true);
     setMessage("");
     try {
-      setResult(resultPayload(await checkStudentImport(rows.map(({ row }) => row))));
+      setResult(resultPayload(await checkStudentImport(rows.map(({ row }) => row), semester)));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to validate the import.");
     } finally {
@@ -189,10 +195,15 @@ export function StudentImport() {
 
   async function commitRows() {
     if (!result) return;
+    if (!semester) {
+      setMessage("Select a school year and term before importing students.");
+      return;
+    }
+
     setLoading(true);
     setMessage("");
     try {
-      await commitStudentImport(rows.map(({ row }) => row), updateExisting);
+      await commitStudentImport(rows.map(({ row }) => row), updateExisting, semester);
       setMessage("Students imported successfully.");
       setRows([]);
       setResult(null);
@@ -262,6 +273,7 @@ export function StudentImport() {
                 if (file) void handleFile(file);
               }}
             />
+            {!semester && <p className="mt-3 text-sm text-muted-foreground">Select a school year and term before checking or importing students.</p>}
             {message && <p className="mt-3 text-sm text-muted-foreground">{message}</p>}
             <div className="mt-4 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm font-medium">Review rows before checking or committing</p>
@@ -276,7 +288,7 @@ export function StudentImport() {
                   <tbody>
                     {rows.map((draft, index) => {
                       const row = draft.row;
-                      const checked = result?.rows[index];
+                      const checked = result?.rows.find((resultRow) => resultRow.rowNumber === row.row_number);
                       const wasEdited = draft.original !== null && !sameRow(row, draft.original);
                       return (
                         <tr key={`${row.row_number}-${index}`} className={`border-b last:border-0 align-top ${resultRowClass(checked)}`}>
@@ -328,17 +340,24 @@ export function StudentImport() {
               </p>
             )}
             {result && result.existingWithChangesCount > 0 && (
-              <label className="mt-4 flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={updateExisting} onChange={(event) => setUpdateExisting(event.target.checked)} />
-                Apply changes to existing students
-              </label>
+              <div className="mt-4">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={updateExisting} onChange={(event) => setUpdateExisting(event.target.checked)} />
+                  Apply changes to existing students
+                </label>
+                {!updateExisting && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    New students will still be imported; existing students with changes will be skipped.
+                  </p>
+                )}
+              </div>
             )}
           </div>
           <DialogFooter className="p-4 sm:p-6">
-            <Button onClick={() => void reviewRows()} disabled={loading || rows.length === 0}>{loading ? "Checking..." : "Check import"}</Button>
+            <Button onClick={() => void reviewRows()} disabled={loading || rows.length === 0 || !semester}>{loading ? "Checking..." : "Check import"}</Button>
             <Button
               onClick={() => void commitRows()}
-              disabled={loading || !result || result.failedCount > 0 || (result.existingWithChangesCount > 0 && !updateExisting)}
+              disabled={loading || !result || !semester || result.failedCount > 0}
             >
               {loading ? "Importing..." : "Commit students"}
             </Button>
@@ -346,12 +365,20 @@ export function StudentImport() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <ManualStudent open={manualOpen} onOpenChange={setManualOpen} />
+      <ManualStudent open={manualOpen} onOpenChange={setManualOpen} semester={semester} />
     </div>
   );
 }
 
-function ManualStudent({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function ManualStudent({
+  open,
+  onOpenChange,
+  semester,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  semester?: StudentsSemester;
+}) {
   useRouter();
   const { setTransactionActive } = useStudentPageActivity();
   const [committing, setCommitting] = React.useState(false);
@@ -366,7 +393,7 @@ function ManualStudent({ open, onOpenChange }: { open: boolean; onOpenChange: (o
   const requestId = React.useRef(0);
   const complete = row.student_number.length > 0 && row.full_name.length > 0
     && row.program_code.length > 0 && Number.isInteger(row.year_level) && row.year_level > 0;
-  const checking = complete && check === null;
+  const checking = complete && check === null && semester !== undefined;
   const existingStudent = check?.status === "existing_no_changes" || check?.status === "existing_with_changes";
 
   React.useEffect(() => {
@@ -374,13 +401,13 @@ function ManualStudent({ open, onOpenChange }: { open: boolean; onOpenChange: (o
   }, [committing, open, setTransactionActive]);
 
   React.useEffect(() => {
-    if (!open || !complete) {
+    if (!open || !complete || !semester) {
       return;
     }
 
     const currentRequest = ++requestId.current;
     const timeoutId = window.setTimeout(() => {
-      void checkStudentImport([{ row_number: 1, ...row }])
+      void checkStudentImport([{ row_number: 1, ...row }], semester)
         .then((value) => {
           if (currentRequest === requestId.current) setCheck(resultPayload(value).rows[0] ?? null);
         })
@@ -395,7 +422,7 @@ function ManualStudent({ open, onOpenChange }: { open: boolean; onOpenChange: (o
       window.clearTimeout(timeoutId);
       requestId.current += 1;
     };
-  }, [open, complete, row]);
+  }, [open, complete, row, semester]);
 
   function updateField(field: keyof Omit<StudentImportRow, "row_number">, value: string) {
     setRow((current) => ({ ...current, [field]: field === "year_level" ? Number(value) : value }));
@@ -404,11 +431,11 @@ function ManualStudent({ open, onOpenChange }: { open: boolean; onOpenChange: (o
   }
 
   async function commit() {
-    if (!check || check.status === "failed" || checking) return;
+    if (!check || check.status === "failed" || checking || !semester) return;
     setCommitting(true);
     setMessage("");
     try {
-      await commitStudentImport([{ row_number: 1, ...row }], false);
+      await commitStudentImport([{ row_number: 1, ...row }], false, semester);
       setMessage("Student added successfully.");
       setRow({ student_number: "", full_name: "", program_code: "", year_level: Number.NaN });
       setCheck(null);
@@ -447,6 +474,7 @@ function ManualStudent({ open, onOpenChange }: { open: boolean; onOpenChange: (o
               </Select>
             </div>
           </div>
+          {!semester && <p className="text-sm text-muted-foreground">Select a school year and term before adding a student.</p>}
           {checking && <p className="text-sm text-muted-foreground">Checking student...</p>}
           {check && <div className={`flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm ${check.status === "failed" ? "border-destructive/30 bg-destructive/10" : existingStudent ? "border-amber-500/30 bg-amber-500/10" : "border-emerald-500/30 bg-emerald-500/10"}`}>
             <Badge variant={resultBadgeVariant(check)}>{statusLabel(check.status)}</Badge>

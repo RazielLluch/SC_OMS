@@ -2,6 +2,7 @@
 
 import { apiFetch } from "@/server/api/fetch";
 import { createClient } from "@/server/supabase/server";
+import type { StudentsSemester } from "@/features/students/api";
 
 export type StudentImportRow = {
   row_number: number;
@@ -11,9 +12,16 @@ export type StudentImportRow = {
   year_level: number;
 };
 
-async function postStudents(endpoint: string, body: unknown) {
+async function postStudents(
+  endpoint: string,
+  body: unknown,
+  semester?: StudentsSemester,
+) {
   const supabase = await createClient();
-  const response = await apiFetch(supabase, endpoint, {
+  const query = semester
+    ? `?${new URLSearchParams({ semester: semester.schoolYear, term: semester.term })}`
+    : "";
+  const response = await apiFetch(supabase, `${endpoint}${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -23,15 +31,23 @@ async function postStudents(endpoint: string, body: unknown) {
   return response.json();
 }
 
-export async function checkStudentImport(rows: StudentImportRow[]) {
-  return postStudents("/students/import/check", { rows });
+export async function checkStudentImport(
+  rows: StudentImportRow[],
+  semester: StudentsSemester,
+) {
+  return postStudents("/students/import/check", { rows }, semester);
 }
 
 export async function commitStudentImport(
   rows: StudentImportRow[],
   updateExisting: boolean,
+  semester: StudentsSemester,
 ) {
-  return postStudents("/students/import/commit", { rows, updateExisting });
+  const rowsWithConfirmation = rows.map((row) => ({
+    ...row,
+    confirm_update: updateExisting,
+  }));
+  return postStudents("/students/import/commit", { rows: rowsWithConfirmation }, semester);
 }
 
 export async function createStudent(row: Omit<StudentImportRow, "row_number">) {
